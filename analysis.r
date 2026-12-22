@@ -104,7 +104,7 @@ missing_floor_ind <- raw_df %>%
 
 View(missing_floor_ind)
 
-# TODO For recorded-area and missing-area groups, report n, mean monthly_kwh and mean occupants
+# For recorded-area and missing-area groups, report n, mean monthly_kwh and mean occupants
 
 recorded_area <- raw_df[!is.na(raw_df$floor_area_m2), ]
 
@@ -148,17 +148,17 @@ View(complete_cases_df)
 
 complete_case_model <- lm(monthly_kwh ~ floor_area_m2 + occupants, data = complete_cases_df)
 
-nobs(m1) # 61 observations
+nobs(complete_case_model) # 61 observations
 
 # -- Fitted Equation
-summary(m1)
+summary(complete_case_model)
 # Monthly kWh = 114.31 + 2.20(Floor Area) + 45.94(Occupants)
 
-coef(m1)
+coef(complete_case_model)
 # Floor-Area Coefficient = 2.2032
 # Standard error = 0.3231
 
-confint(m1)
+confint(complete_case_model)
 # 95% CI floor_area_m2 : (1.556415, 2.850052)
 
 # TODO interpret floor coef holding occupants fixed
@@ -173,7 +173,7 @@ mu_obs <- mean(raw_df$floor_area_m2, na.rm = TRUE)
 n_fill <- sum(miss)
 
 # -- Fill only missing area with recorded mean area
-df_mean_fill$floor_area_m2[miss] <- mu_obs
+df_mean_fill$floor_area_m2[miss] <- mu_obs 
 
 # -- Report
 # Report recorded area mean
@@ -189,7 +189,7 @@ sd_after <- sd(df_mean_fill$floor_area_m2)
 cat(sprintf("Standard Deviation before fill: %.4f\n", sd_before))
 cat(sprintf("Standard Deviation after fill: %.4f\n", sd_after))
 
-# TODO Confirm that the observed mean is preserved
+# TODO -- Confirm that the observed mean is preserved
 
 # -- Fit the analysis model 
 model_mean_fill <- lm(monthly_kwh ~ floor_area_m2 + occupants, data = df_mean_fill)
@@ -353,8 +353,178 @@ plot(imp)
 densityplot(imp, ~floor_area_m2)
 
 # logged events
-imp$loggedEvents
+imp$loggedEvents # mice logged no problems while imputing
 
-# TODO for completed dataset 1, report n, mean and range for recorded and imputed areas separately
-complete(imp, 1)
+# for completed dataset 1, report n, mean and range for recorded and imputed areas separately
+
+comp_1 <- complete(imp, 1) # completed dataset 1
+imputed_flag <- imp$where[, "floor_area_m2"] # TRUE = was missing (so imputed)
+
+comp_1_farea <- comp_1$floor_area_m2
+
+summ <- function(x) {
+  n <- length(x)
+  avg <- mean(x)
+  low <- min(x)
+  high <- max(x)
+
+  result <- c(
+    n = n,
+    mean = avg,
+    low = low,
+    high = high
+  )
+
+  return(result)
+}
+
+rbind(
+  recorded = summ(comp_1_farea[!imputed_flag]),
+  imputed = summ(comp_1_farea[imputed_flag])
+)
+
+# -- check that recorded cells are unchanged
+
+rec_original <- raw_df$floor_area_m2[!imputed_flag]
+rec_complete <- comp_1$floor_area_m2[!imputed_flag]
+
+identical(rec_original, rec_complete) # TRUE
+cat("Recorded areas unchanged:", identical(rec_original, rec_complete), "\n")
+
+# -- check that completed areas are within the observed donor range and no missing analysis value remains
+obs_min <- min(rec_original)
+obs_max <- max(rec_original)
+imp_vals <- comp_1$floor_area_m2[imputed_flag]
+
+in_range <- imp_vals >= obs_min & imp_vals <= obs_max
+cat("Observed (donor) range:", obs_min, "to", obs_max, "\n")
+cat("Imputed values inside range:", sum(in_range), "of", length(imp_vals), "\n")
+all(in_range) # TRUE
+
+# -- Check no missing analysis value remains
+
+na_counts <- colSums(is.na(comp_1[, model_vars]))
+print(na_counts)
+all(na_counts == 0) # TRUE
+
+# -- diagnostic plots
+p1 <- plot(imp, c("floor_area_m2")) 
+p2 <- densityplot(imp, ~ floor_area_m2)
+p3 <- stripplot(imp, floor_area_m2 ~ .imp, pch = 20)
+
+# Arrange the plots: split = c(column, row, total columns, total rows)
+print(p1, split = c(1, 1, 2, 1), more = TRUE)
+print(p2, split = c(2, 1, 2, 1), more = FALSE)
+print(p3, newpage = TRUE)
+
+# -- describe what these checks can and cannot establish
+
+# These checks confirm that the imputation worked mechanically as intended. The recorded floor areas are identical before and after
+# imputation, so no observed data was overwritten. Every imputed area falls within the observed range and matches a real recorded
+# value, which is what predictive mean matching should produce. No analysis variable has missing values left in the completed dataset.
+# The trace plots show whether the imputation chains mixed well and stopped drifting, which indicates the algorithm converged. The 
+# density and strip plots show whether the imputed areas are plausible next to the observed one, without unusual clustering or extreme
+# values.
+
+# These checks cannot show that the imputed values are correct, because the true floor areas of the homes with missing data are unknown
+# and there is nothing to compare them against. They also cannot confirm the missing-at-random assumption, which says that whether an
+# area is missing depends only on variables observed in the data. If missingness depended on the unrecorded area itself, for example if
+# owners of very large homes wre less likely to report it, the imputations could look reasonable in every plot and still be 
+# systematically biased. Any difference between the observed and imputed distributions is also ambiguous as it could reflect real
+# differences between the two groups of homes, or a poorly specified imputation model, and the plots cannot tell these apart. Finally,
+# checks on one completed dataset do not show that the analysis results are valid. That requires fitting the analysis model to all imputed
+# datasets and pooling the estimates, so the standard errors reflect the uncertainty from the missing data.
+
+# ----- Question 3(c) ---------------------------------------------------------------------------------------------------------------
+
+# -- extract the floor area estimate Q_j and its estimated variance U_j from each of the 20 fitted models
+
+# Rubin's rules
+# mice_analysis_model
+m <- length(mice_analysis_model$analyses) # 20
+
+Q <- numeric(m)
+U <- numeric(m)
+
+for (j in seq_len(m)) {
+  model_j <- mice_analysis_model$analyses[[j]]
+  Q[j] <- coef(model_j)["floor_area_m2"]
+  U[j] <- vcov(model_j)["floor_area_m2", "floor_area_m2"] # = SE ^ 2
+}
+
+
+# -- calculate Qbar = mean(Q_j), Ubar = mean(U_j), B = sample var(Q_j), T = Ubar + (1+1/20)B and pooled_SE = sqrt(T)
+
+Qbar <- mean(Q)
+Ubar <- mean(U)
+
+B <- var(Q)
+T <- Ubar + (1 + 1/m) * B
+
+pooled_SE <- sqrt(T)
+
+cat(sprintf("Qbar = %.6f\nUbar = %.6f\nB    = %.6f\nT    = %.6f\nPooled SE = %.6f\n",
+            Qbar, Ubar, B, T, pooled_SE))
+
+
+# -- verify agreement with mice::pool()
+p_row <- mice_pooled_results$pooled[mice_pooled_results$pooled$term == "floor_area_m2", ] 
+print(p_row[, c("estimate", "ubar", "b", "t")])
+
+stopifnot(
+  isTRUE(all.equal(Qbar, p_row$estimate)),
+  isTRUE(all.equal(Ubar, p_row$ubar)),
+  isTRUE(all.equal(B,    p_row$b)),
+  isTRUE(all.equal(T,    p_row$t))
+)
+cat("Hand calculation agrees with mice::pool()\n")
+
+# Pooled SE as reported by summary()
+summary(mice_pooled_results)[summary(mice_pooled_results)$term == "floor_area_m2", c("estimate", "std.error")]
+
+
+
+# -- compare sqrt(Ubar) with sqrt(T) and quantify the difference
+
+se_within <- sqrt(Ubar)
+se_total <- sqrt(T)
+
+cat(sprintf("SE ignoring B [sqrt(Ubar)] : %.6f", se_within), "\n",
+  sprintf("Pooled SE (sqrt(T)) : %..6f", se_total), "\n",
+  sprintf("Absolute Difference : %.6f", se_total - se_within), "\n",
+  sprintf("SE increase from B : %.1f%%", 100 * (se_total / se_within - 1)), "\n",
+  sprintf("Share of T due to missing data : %.1f%%", 100 * (1 + 1/m)* B / T))
+
+# -- explain the missing uncertainty if B were ignored
+
+# The within-imputation variance, Ubar, is the average of the variances that each fitted model reports. Each of those variances is 
+# calculated as if the completed dataset were fully observed, so Ubar only reflects ordinary sampling uncertainty: the uncertainty 
+# you would have even with no missing data. The between-imputation variance, B, measures how much the floor-area estimate changes 
+# from one completed dataset to another. Those differences arise only because the missing areas are unknown and each imputation fills
+# them with different plausible values, so B captures the extra uncertainty caused by the missing data. The factor (1 + 1/m) adds 
+# a small correction because the estimate is based on a finite number of imputations rather than infinitely many.
+
+# If B were ignored and sqrt(Ubar) were reported as the standard error, the analysis would treat the imputed areas as if they had
+# been measured. The standard error would be too small by the difference shown above. Confidence intervals would be too narrow,
+# p-values too small, and the evidence for an effect of floor area would look stronger than the data justify. The size of this 
+# understatement grows with the amount of missing data and with how much the imputations disagree. The percentage increase from 
+# sqrt(Ubar) to sqrt(T), together with lambda, shows how much of the uncertainty about the floor-area coefficient comes from the 
+# missing values in this dataset.
+
+
+# ----- Question 3(d) --------------------------------------------------------------------------------------------------------------
+
+# TODO for each of the same 20 completed datasets, add 10 square metres to originally missing floor areas only
+
+# TODO refit the same analysis model and pool the 20 fits
+
+# TODO report the new area coef, pooled SE and 95% confint
+
+# TODO Calculate delta10 minus the original MI coefficient 
+
+# TODO calculate 100 x difference / abs(original MI coef)
+
+# TODO state whether the slope direction changes and whether the interval includes zero
+# note: assumption stress test, not proff of MNAR
+
 
