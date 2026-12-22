@@ -79,6 +79,8 @@ complete_cases_count
 # missing data map
 vis_miss(raw_df)
 
+md.pattern(raw_df[, model_vars])
+
 # missing data table
 missing_table <- raw_df %>%
   mutate(
@@ -88,11 +90,13 @@ missing_table <- raw_df %>%
 
 View(missing_table)
 
+
+
 # ---------------------------------------------------------------------------------------------------------
 
 # ----- Question 1(b) --------------------------------------------------------------------------------------
 
-# TODO create an indicator for missing floor area
+# create an indicator for missing floor area
 missing_floor_ind <- raw_df %>%
   mutate(
     Missing = ifelse(
@@ -129,13 +133,17 @@ summary_missing_area <- data.frame(
 
 View(summary_missing_area)
 
-# TODO Describe observed differences
+group_summary <- missing_floor_ind %>%
+  group_by(Missing) %>%
+  summarise(
+    n = n(),
+    mean_monthly_kwh = round(mean(monthly_kwh), 2),
+    mean_occupants   = round(mean(occupants), 2)
+  )
 
-# TODO give one plausible MAR explanation conditional on the recorded variables
+View(group_summary)
 
-# TODO give one MNAR explanation involving unrecorded floor area
 
-# TODO explain why these comparisons cannot prove either mechanism
 
 # ----- Question 1(c) --------------------------------------------------------------------------------------
 
@@ -161,9 +169,6 @@ coef(complete_case_model)
 confint(complete_case_model)
 # 95% CI floor_area_m2 : (1.556415, 2.850052)
 
-# TODO interpret floor coef holding occupants fixed
-
-# TODO identify a limitation of complete cases analysis if missingness depends on recorded consumption
 
 # ----- Question 2(a) ------------------------------------------------------------------------------------
 df_mean_fill <- raw_df
@@ -186,20 +191,24 @@ cat(sprintf("Values Filled: %d\n", n_fill))
 sd_before <- sd(raw_df$floor_area_m2, na.rm = TRUE)
 sd_after <- sd(df_mean_fill$floor_area_m2)
 
-cat(sprintf("Standard Deviation before fill: %.4f\n", sd_before))
-cat(sprintf("Standard Deviation after fill: %.4f\n", sd_after))
+cat(sprintf("Standard Deviation before fill: %.4f\n", sd_before),
+  sprintf("Standard Deviation after fill: %.4f\n", sd_after))
 
-# TODO -- Confirm that the observed mean is preserved
+# -- Confirm that the observed mean is preserved
+mean_after <- mean(df_mean_fill$floor_area_m2)
+cat(sprintf("Mean after fill: %.4f\n", mean_after))
+cat("Observed mean preserved:", isTRUE(all.equal(mean_after, mu_obs)), "\n")
+stopifnot(isTRUE(all.equal(mean_after, mu_obs)))
 
 # -- Fit the analysis model 
 model_mean_fill <- lm(monthly_kwh ~ floor_area_m2 + occupants, data = df_mean_fill)
 
 # Floor Area Coefficient: 1.531157
-cat(sprintf("Floor-Area Coefficient: %.4f", coef(model_mean_fill)[2]))
+cat(sprintf("Floor-Area Coefficient: %.4f", coef(model_mean_fill)["floor_area_m2"]))
 
 # Floor Area Standard Error: 0.2829
 area_mean_se <- summary(model_mean_fill)$coefficients["floor_area_m2", "Std. Error"]
-cat(sprintf("Floor Area Naive Standard Error: %.4f", area_mean_se))
+cat(sprintf("Floor Area Naive Standard Error: %.4f\n", area_mean_se))
 
 # ----- Question 2(b) ------------------------------------------------------------------------------------
 
@@ -211,7 +220,8 @@ summary(imp_model)
 b <- coef(imp_model)
 
 # Fitted Imputation Model
-cat(sprintf("floor_area_m2_hat = %.4f + %.4f * monthly_kwh + %.4f * occupants\n", b[1], b[2], b[3]))
+cat(sprintf(
+  "floor_area_m2_hat = %.4f + %.4f * monthly_kwh + %.4f * occupants\n", b[1], b[2], b[3]))
 
 # -- Use imp model to fill only missing areas
 df_reg_imp <- raw_df
@@ -223,19 +233,32 @@ df_reg_imp$floor_area_m2[miss] <- pred
 filled_reg <- df_reg_imp[miss, c("home_id", "floor_area_m2")]
 head(filled_reg, 5) # H003, H011, H020, H023, H025
 
-
 # -- fit analysis model
 model_reg_imp <- lm(monthly_kwh ~ floor_area_m2 + occupants, data = df_reg_imp)
 
+# -- report its area coef and std error
+cf <- coef(model_reg_imp)
+area_reg_se <- summary(model_reg_imp)$coefficients["floor_area_m2", "Std. Error"]
 
-# TODO report its area coef and std error
-c <- coef(model_reg_imp)
-
+cat(sprintf("Floor-Area Coefficient: %.4f\n", coef(model_reg_imp)["floor_area_m2"]), 
+  sprintf("Floor Area Naive Standard Error: %.4f\n", area_reg_se))
 # Fitted Model:
 cat("Fitted Model: \n", 
-  sprintf("monthly_kwh = %.4f + (%.4f * floor_area_m2) + (%.4f * occupants)", c[1], c[2], c[3]))
+  sprintf("monthly_kwh = %.4f + (%.4f * floor_area_m2) + (%.4f * occupants)", cf[1], cf[2], cf[3]))
 
-# TODO explain the limitation of deterministic fills
+# Predicted area for every household (recorded and imputed)
+df_reg_imp$predicted_area <- predict(imp_model, newdata = df_reg_imp)
+df_reg_imp$imputed <- miss
+
+plot(df_reg_imp$predicted_area, df_reg_imp$floor_area_m2,
+    col = ifelse(df_reg_imp$imputed, "red", "grey40"),
+    pch = ifelse(df_reg_imp$imputed, 17, 16),
+    xlab = "Predicted floor area from imputation model (m²)",
+    ylab = "Floor area used in analysis (m²)",
+    main = "Recorded vs regression-imputed floor areas")
+abline(0, 1, lty = 2)
+legend("topleft", legend = c("Recorded", "Imputed"),
+      col = c("grey40", "red"), pch = c(16, 17), bty = "n")
 
 # ----- Question 2(c) -------------------------------------------------------------------------------------
 
@@ -267,14 +290,14 @@ reg_area_se <- summary(model_reg_imp)$coefficients["floor_area_m2", "Std. Error"
 
 reg_fill_table <- data.frame(
   "Number of Observations" = nobs(model_reg_imp),
-  "Floor_Area Coefficient" = c[2],
+  "Floor_Area Coefficient" = cf[2],
   "Floor_Area Standard Error" = reg_area_se,
   check.names = FALSE
 )
 
 reg_fill_table
 
-# TODO Calculate each filled-method coef minus complete case coef
+# -- Calculate each filled-method coef minus complete case coef
 
 coef_diff <- data.frame(
   "Mean Coef - Complete Coef" = 
@@ -286,7 +309,21 @@ coef_diff <- data.frame(
 
 coef_diff
 
-# TODO explain why a larger completed sample and a smaller naive std error do not establish reliable inference
+methods_table <- data.frame(
+  Method = c("Complete-case", "Mean fill", "Regression fill"),
+  n = c(nobs(complete_case_model), nobs(model_mean_fill), nobs(model_reg_imp)),
+  Coefficient = c(coef(complete_case_model)["floor_area_m2"],
+                  coef(model_mean_fill)["floor_area_m2"],
+                  coef(model_reg_imp)["floor_area_m2"]),
+  SE = c(complete_floor_se, area_mean_se, reg_area_se),
+  row.names = NULL
+)
+
+methods_table$Difference_vs_CC <- methods_table$Coefficient - methods_table$Coefficient[1]
+methods_table$Difference_vs_CC[1] <- NA   # not applicable for complete-case itself
+
+methods_table[, 3:5] <- round(methods_table[, 3:5], 3)
+methods_table
 
 # ----- Question 3(a) -------------------------------------------------------------------------------------
 
@@ -490,7 +527,7 @@ se_within <- sqrt(Ubar)
 se_total <- sqrt(T)
 
 cat(sprintf("SE ignoring B [sqrt(Ubar)] : %.6f", se_within), "\n",
-  sprintf("Pooled SE (sqrt(T)) : %..6f", se_total), "\n",
+  sprintf("Pooled SE (sqrt(T)) : %.6f", se_total), "\n",
   sprintf("Absolute Difference : %.6f", se_total - se_within), "\n",
   sprintf("SE increase from B : %.1f%%", 100 * (se_total / se_within - 1)), "\n",
   sprintf("Share of T due to missing data : %.1f%%", 100 * (1 + 1/m)* B / T))
@@ -514,17 +551,78 @@ cat(sprintf("SE ignoring B [sqrt(Ubar)] : %.6f", se_within), "\n",
 
 # ----- Question 3(d) --------------------------------------------------------------------------------------------------------------
 
-# TODO for each of the same 20 completed datasets, add 10 square metres to originally missing floor areas only
+# -- for each of the same 20 completed datasets, add 10 square metres to originally missing 
+# -- floor areas only
 
-# TODO refit the same analysis model and pool the 20 fits
+fits_d10 <- vector("list", m)
 
-# TODO report the new area coef, pooled SE and 95% confint
-
-# TODO Calculate delta10 minus the original MI coefficient 
-
-# TODO calculate 100 x difference / abs(original MI coef)
-
-# TODO state whether the slope direction changes and whether the interval includes zero
-# note: assumption stress test, not proff of MNAR
+for (j in seq_len(m)) {
+  d <- complete(imp, j)
+  d_orig <- d
 
 
+  d$floor_area_m2[imputed_flag] <- d$floor_area_m2[imputed_flag] + 10
+
+  # Checks: only imputed areas changed
+  stopifnot(
+    identical(d$floor_area_m2[!imputed_flag], d_orig$floor_area_m2[!imputed_flag]),
+    identical(d$monthly_kwh, d_orig$monthly_kwh),
+    identical(d$occupants,   d_orig$occupants),
+    isTRUE(all.equal(d$floor_area_m2[imputed_flag] - d_orig$floor_area_m2[imputed_flag],
+                    rep(10, sum(imputed_flag))))
+  )
+
+  fits_d10[[j]] <- lm(monthly_kwh ~ floor_area_m2 + occupants, data = d)
+}
+
+pooled_d10 <- pool(as.mira(fits_d10))
+
+# -- Results
+
+get_area <- function(pooled) {
+  s <- summary(pooled, conf.int = TRUE)
+  s[s$term == "floor_area_m2", c("estimate", "std.error", "conf.low", "conf.high")]
+}
+
+orig <- get_area(pool(mice_analysis_model))
+d10 <- get_area(pooled_d10)
+
+print(rbind(original_MI = orig, delta10 = d10))
+
+# -- Change in coefficient
+diff_coef <- d10$estimate - orig$estimate
+pct_diff <- 100 * diff_coef / abs(orig$estimate)
+
+cat(sprintf(
+  "delta10 - original MI coefficient : %.6f\n", diff_coef
+),
+sprintf(
+  "Percentage Change: %.2f%%\n", pct_diff
+))
+
+# -- Direction and interval 
+same_direction <- sign(d10$estimate) == sign(orig$estimate)
+includes_zero <- d10$conf.low <= 0 & d10$conf.high >= 0
+
+cat(
+  sprintf(
+    "Slope direction unchanged: %s\n", same_direction
+  ),
+  sprintf(
+    "delta10 95%% interval includes zero: %s\n", includes_zero
+  )
+)
+
+# This analysis is a delta-adjustment sensitivity analysis. The original multiple imputation assumes the floor areas are missing 
+# at random, meaning homes with missing areas are similar to recorded homes that have the same consumption and number of occupants. 
+# Adding 10 square metres to every imputed area represents a specific departure from that assumption: homes with unrecorded areas are,
+#  on average, 10 square metres larger than the imputation model predicts. Comparing the pooled area coefficient, its standard error 
+# and its 95% interval under this shift with the original MI results shows how sensitive the conclusion about floor area is to that 
+# assumption.
+
+# If the slope keeps the same direction and its interval stays on the same side of zero, the substantive conclusion is robust to 
+# this level of departure. If the slope changes sign, or the interval moves to include zero, the conclusion depends on the 
+# missing-at-random assumption and should be reported with that caveat. In either case, the result does not show that the data are 
+# missing not at random. The observed data cannot tell apart missing at random and a shift of this size. The test only shows what 
+# the conclusion would be if such a shift were true, so it is worth repeating with several delta values (for example −10, +5 and +20) 
+# to find how large a departure would be needed to change the conclusion.
